@@ -301,7 +301,7 @@ def install_tokenizer_control(manager):
     manager._result_dispatcher = dispatch
 
 
-def install_scheduler_hooks(*, version=SGLANG_VERSION):
+def install_scheduler_hooks(*, version=SGLANG_VERSION, control_class=None):
     """Pinned control, admission and opt-in query scheduling hooks."""
     require_sglang(version)
     import json
@@ -310,7 +310,9 @@ def install_scheduler_hooks(*, version=SGLANG_VERSION):
     from sglang.srt.managers.scheduler import Scheduler
 
     from memt_sglang.protocol import SessionError, is_memt_rid
-    from memt_sglang.runtime.control import PREFIX, worker_control
+    from memt_sglang.runtime.control import PREFIX, WorkerControl
+
+    control_class = control_class or WorkerControl
 
     if getattr(Scheduler, "_memt_control_installed", False):
         return
@@ -351,7 +353,7 @@ def install_scheduler_hooks(*, version=SGLANG_VERSION):
                 self.forward_stream.synchronize()
             try:
                 with torch.cuda.stream(self.forward_stream):
-                    result["result"] = worker_control(self, envelope)
+                    result["result"] = control_class(self).dispatch(envelope)
                 if touches_device:
                     self.forward_stream.synchronize()
             except (ValueError, SessionError, OSError) as error:

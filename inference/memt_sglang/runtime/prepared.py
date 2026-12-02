@@ -16,7 +16,16 @@ class PreparedGroup:
     fresh: bool
 
 
-def prepare_group(plan, sessions, device, *, commit, slot_read, contiguous_reads=True):
+def prepare_group(
+    plan,
+    sessions,
+    device,
+    *,
+    commit,
+    slot_read,
+    contiguous_reads=True,
+    fresh_writes=False,
+):
     samples = tuple(
         sample
         for sample in plan.samples
@@ -46,7 +55,11 @@ def prepare_group(plan, sessions, device, *, commit, slot_read, contiguous_reads
         if commit or slot_read
         else None
     )
-    fresh = commit and all(
-        not sessions.transactions[s.request.session].has_memory for s in samples
+    fresh = (
+        commit
+        and fresh_writes
+        and all(
+            not sessions.transactions[s.request.session].has_memory for s in samples
+        )
     )
     return PreparedGroup(slot_ids, lengths, indices, span, slots, sum(lengths), fresh)

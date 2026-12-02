@@ -12,11 +12,11 @@ def scheduler(*args, **kwargs):
 
     from memt_sglang.runtime.hooks import install_scheduler_hooks
 
-    from .graphs import install_graph, install_snapshots
+    from .graphs import install_graph
+    from .snapshots import ShardedHeadControl
 
     install_graph()
-    install_snapshots()
-    install_scheduler_hooks(version="1.0.0")
+    install_scheduler_hooks(version="1.0.0", control_class=ShardedHeadControl)
     return run_scheduler_process(*args, **kwargs)
 
 

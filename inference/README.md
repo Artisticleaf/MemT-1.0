@@ -12,6 +12,7 @@
 
 The scripts provide one runnable starting configuration. They have not been deeply optimized; adjust parallelism, token budgets and concurrency for your hardware and workload. The Nano backbone's HF configuration identifier is `qwen3_5_moe`.
 
+- [GLM-5.3-Flash trained adapters](#glm-53-flash-with-a-trained-memt-adapter)
 - [Installation](#installation)
 - [Start a server](#start-a-server)
 - [Python client](#python-client)

@@ -94,6 +94,7 @@ class MemoryRuntime:
                     commit=commit,
                     slot_read=self.slot_read,
                     contiguous_reads=not baseline_layout,
+                    fresh_writes=hasattr(compute, "write_from_empty"),
                 )
                 if self.metadata_cache:
                     self._prepared_groups[key] = group
