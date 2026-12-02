@@ -539,3 +539,8 @@ TP=2 DP=2 sh start_memt_glm53.sh "$SERVING_BACKBONE" "$ADAPTER" \
 ```
 
 导出工具读取训练快照的记忆权重和 MoE 路由偏置。写入分块和输出门控软上限默认分别为 2,048 和 2.0，可按训练配方调整。服务主干可以使用匹配的 FP8 版本。TP 按头切分 MemT 权重和 FP32 状态，DP 副本独立管理会话和写槽。客户端入口为 `memt_sglang.models.glm53.client.connect`。
+
+如果主机在 CUDA 对称显存初始化时挂起，可以传入 `--disable-custom-all-reduce`，
+让 GLM 主干和词表投影采用常规集合通信。使用
+`examples/compare_session_scores.py capture` 分别记录两个服务在空记忆、写入一次和两次后同一批目标词的对数概率，
+再用 `compare` 查看皮尔森相关系数、绝对误差和贪心回答的一致数。

@@ -556,3 +556,14 @@ from memt_sglang.models.glm53.client import connect
 
 session = connect("http://localhost:30000", adapter_path, tokenizer_path=tokenizer_path)
 ```
+
+For hosts where CUDA symmetric-memory initialization stalls, pass
+`--disable-custom-all-reduce`. The GLM launcher then uses native collectives for
+the transformer and the vocabulary projection. To compare two running servers,
+use the same tokenizer and teacher-forced targets before and after memory writes:
+
+```sh
+python examples/compare_session_scores.py capture "$REFERENCE_URL" "$TOKENIZER" reference.json
+python examples/compare_session_scores.py capture "$CANDIDATE_URL" "$TOKENIZER" candidate.json
+python examples/compare_session_scores.py compare reference.json candidate.json
+```

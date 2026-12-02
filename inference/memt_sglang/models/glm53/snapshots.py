@@ -2,10 +2,12 @@
 
 from types import SimpleNamespace
 
-from safetensors import safe_open
+import torch
+from safetensors import SafetensorError, safe_open
 from sglang.srt.distributed.parallel_state import get_attn_tp_group
 from sglang.srt.runtime_context import get_parallel
 
+from memt_sglang.protocol import validate_boolean
 from memt_sglang.runtime.control import WorkerControl
 from memt_sglang.runtime.snapshots import SNAPSHOT_FORMAT, save_snapshot, snapshot_path
 
@@ -35,7 +37,9 @@ class ShardedHeadControl(WorkerControl):
                 SimpleNamespace(storage=storage),
                 0,
                 envelope["file"],
-                overwrite=envelope.get("overwrite", False),
+                overwrite=validate_boolean(
+                    envelope.get("overwrite", False), "overwrite"
+                ),
                 has_memory=has,
                 **self._snapshot_options(envelope),
             )
@@ -47,28 +51,44 @@ class ShardedHeadControl(WorkerControl):
         }
 
     def _import(self, envelope):
-
         slot = self._snapshot_slot(envelope, require_transaction=True)
         opts = self._snapshot_options(envelope)
         ps = get_parallel()
-        with safe_open(
-            snapshot_path(opts["directory"], envelope["file"]), framework="pt"
-        ) as f:
-            if f.metadata() != {
-                "identity": opts["identity"],
-                "format": SNAPSHOT_FORMAT,
-            }:
-                raise ValueError("Snapshot belongs to a different model")
-            has = bool(f.keys())
-            for layer, storage in self.sessions.pool.storage.items():
-                if has:
-                    heads = storage.shape[2]
-                    start = ps.attn_tp_rank * heads
-                    storage[slot].copy_(
-                        f.get_slice(f"memory.{layer}")[:, start : start + heads]
-                    )
-                else:
-                    storage[slot].zero_()
+        pool = self.sessions.pool.storage
+        try:
+            with safe_open(
+                snapshot_path(opts["directory"], envelope["file"]), framework="pt"
+            ) as f:
+                if f.metadata() != {
+                    "identity": opts["identity"],
+                    "format": SNAPSHOT_FORMAT,
+                }:
+                    raise ValueError("Snapshot model/encoding/format identity mismatch")
+                has = bool(f.keys())
+                if has and set(f.keys()) != {f"memory.{layer}" for layer in pool}:
+                    raise ValueError("Snapshot memory layer set mismatch")
+                for layer, storage in pool.items():
+                    if not has:
+                        storage[slot].zero_()
+                        continue
+                    one, heads, key_dim, value_dim = storage.shape[1:]
+                    src = f.get_slice(f"memory.{layer}")
+                    if src.get_shape() != [
+                        one,
+                        heads * ps.attn_tp_size,
+                        key_dim,
+                        value_dim,
+                    ]:
+                        raise ValueError(f"Snapshot shape mismatch on layer {layer}")
+                    first = ps.attn_tp_rank * heads
+                    local = src[:, first : first + heads]
+                    if local.dtype != torch.float32 or not torch.isfinite(local).all():
+                        raise ValueError(
+                            f"Expected finite FP32 memory on layer {layer}"
+                        )
+                    storage[slot].copy_(local)
+        except SafetensorError as error:
+            raise ValueError("Invalid memory snapshot") from error
         self.sessions.transaction(
             envelope["session"], envelope["transaction"]
         ).has_memory = has

@@ -7,11 +7,12 @@ from pathlib import Path
 
 import torch
 from safetensors import safe_open
+from sglang.srt.distributed import tensor_model_parallel_all_gather
 from sglang.srt.model_executor.runner_backend_utils.breakable_cuda_graph import (
     eager_on_graph,
 )
 from sglang.srt.models.glm5_next import Glm5NextForConditionalGeneration as NativeGLM
-from sglang.srt.runtime_context import get_parallel
+from sglang.srt.runtime_context import get_exec, get_parallel
 
 from memt_sglang.runtime.hooks import install_sglang_hooks
 
@@ -24,6 +25,9 @@ class Glm5NextForConditionalGeneration(NativeGLM):
     @torch.no_grad()
     def load_weights(self, weights, is_nextn=False):
         result = super().load_weights(weights, is_nextn=is_nextn)
+        if get_exec().comm.disable_custom_all_reduce:
+            # The native LM head also allocates symmetric memory on first use.
+            self.logits_processor._logits_gatherer = tensor_model_parallel_all_gather
         folder = Path(os.environ["GLM_MEMT_ADAPTER"])
         config = json.loads((folder / "memory.json").read_text())
         self.memt_state_shapes = {}
