@@ -13,6 +13,7 @@ class PreparedGroup:
     span: tuple[int, int] | None
     slots: torch.Tensor | None
     token_count: int
+    fresh: bool
 
 
 def prepare_group(plan, sessions, device, *, commit, slot_read, contiguous_reads=True):
@@ -26,10 +27,8 @@ def prepare_group(plan, sessions, device, *, commit, slot_read, contiguous_reads
         return None
     slot_ids = tuple(sessions.requests[sample.request.rid].slot for sample in samples)
     lengths = tuple(sample.stop - sample.start for sample in samples)
-    contiguous = (
-        contiguous_reads
-        and not commit
-        and all(a.stop == b.start for a, b in zip(samples, samples[1:]))
+    contiguous = contiguous_reads and all(
+        a.stop == b.start for a, b in zip(samples, samples[1:])
     )
     span = (samples[0].start, samples[-1].stop) if contiguous else None
     indices = (
@@ -47,4 +46,7 @@ def prepare_group(plan, sessions, device, *, commit, slot_read, contiguous_reads
         if commit or slot_read
         else None
     )
-    return PreparedGroup(slot_ids, lengths, indices, span, slots, sum(lengths))
+    fresh = commit and all(
+        not sessions.transactions[s.request.session].has_memory for s in samples
+    )
+    return PreparedGroup(slot_ids, lengths, indices, span, slots, sum(lengths), fresh)

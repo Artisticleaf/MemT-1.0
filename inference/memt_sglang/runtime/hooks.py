@@ -13,7 +13,7 @@ from functools import wraps
 
 import torch
 
-from memt_sglang import require_sglang
+from memt_sglang import SGLANG_VERSION, require_sglang
 from memt_sglang.runtime.config import RuntimeConfig
 from memt_sglang.runtime.executor import MemoryRuntime
 from memt_sglang.runtime.state import StatePool, state_bytes_per_session
@@ -61,7 +61,11 @@ def calculate_budget(
 
 def _measure_free_gib(runner) -> float:
     from sglang.srt.distributed.parallel_state import get_world_group
-    from sglang.srt.utils.common import get_available_gpu_memory
+
+    try:
+        from sglang.srt.utils.device import get_available_gpu_memory
+    except ImportError:  # SGLang 0.5.16
+        from sglang.srt.utils.common import get_available_gpu_memory
 
     world = get_world_group()
     # kv_cache_configurator.py:1531-1536 uses WORLD, not attention TP. This
@@ -109,25 +113,42 @@ class _Allocation:
     result: object = None
 
 
-def install_alloc_memory_pool_hook(runner_class: type) -> None:
+def _validate_kv_capacity(runner, config: RuntimeConfig) -> None:
+    from .features import validate_native_kv_capacity
+
+    tokens = runner.max_total_num_tokens
+    validate_native_kv_capacity(
+        tokens, getattr(runner.server_args, "max_total_tokens", None)
+    )
+    if tokens < config.min_kv_tokens:
+        raise MemoryError(
+            f"SGLang max_total_num_tokens={tokens} is below "
+            f"memt_runtime.min_kv_tokens={config.min_kv_tokens}; "
+            "reduce max_sessions_per_rank and check --max-total-tokens."
+        )
+
+
+def install_alloc_memory_pool_hook(
+    runner_class: type, *, version=SGLANG_VERSION
+) -> None:
     """Install once on a ModelRunner class; fake classes support CPU tests.
 
     MemT model adapters provide memt_state_shapes: {layer_id: state_shape}.
     This is an internal model contract, not an assumed HF field. Non-MemT
     models and draft workers retain the native method's behavior.
     """
-    require_sglang()
+    require_sglang(version)
     original = runner_class.alloc_memory_pool
     if getattr(original, "_memt_pool_hook", False):
         return
 
     @wraps(original)
-    def alloc_memory_pool(self, memory_pool_config=None):
+    def alloc_memory_pool(self, memory_pool_config=None, **native_kwargs):
         # model_executor/model_runner.py:728-749: preserve the optional argument,
         # allocate before configure(), inspect max_total_num_tokens afterwards.
         # managers/tp_worker.py:374-378 calls this on target and draft runners.
         if self.is_draft_worker:
-            return original(self, memory_pool_config)
+            return original(self, memory_pool_config, **native_kwargs)
         shapes = getattr(self.model, "memt_state_shapes", None)
         hf_config = self.model_config.hf_config
         if shapes is None:
@@ -140,7 +161,7 @@ def install_alloc_memory_pool_hook(runner_class: type) -> None:
                 raise ValueError(
                     "MemT model did not provide memt_state_shapes before pool allocation"
                 )
-            return original(self, memory_pool_config)
+            return original(self, memory_pool_config, **native_kwargs)
         if not isinstance(shapes, Mapping):
             raise ValueError("memt_state_shapes must map layer IDs to state shapes")
         session_bytes = state_bytes_per_session(shapes)
@@ -157,7 +178,7 @@ def install_alloc_memory_pool_hook(runner_class: type) -> None:
             fraction,
             commit_chunk_policy(),
         )
-        signature = (layout, self.device, self.gpu_id)
+        signature = (layout, self.device, self.gpu_id, native_kwargs)
         previous = getattr(self, "_memt_pool_allocation", None)
         if previous is not None:
             if previous.status != AllocationStatus.READY:
@@ -217,21 +238,8 @@ def install_alloc_memory_pool_hook(runner_class: type) -> None:
                 free_after,
                 budget.remaining_bytes,
             )
-            result = original(self, memory_pool_config)
-            # model_runner.py:737 obtains the final native capacity. This catches
-            # GDN reservations, alignment and explicit max-total-tokens limits.
-            tokens = self.max_total_num_tokens
-            from .features import validate_native_kv_capacity
-
-            validate_native_kv_capacity(
-                tokens, getattr(self.server_args, "max_total_tokens", None)
-            )
-            if tokens < config.min_kv_tokens:
-                raise MemoryError(
-                    f"SGLang max_total_num_tokens={tokens} is below "
-                    f"memt_runtime.min_kv_tokens={config.min_kv_tokens}; "
-                    "reduce max_sessions_per_rank and check --max-total-tokens."
-                )
+            result = original(self, memory_pool_config, **native_kwargs)
+            _validate_kv_capacity(self, config)
             hooks = getattr(self.model, "_memory_hooks", None)
             if hooks is not None:
                 hooks.warmup_memory(self)
@@ -248,12 +256,28 @@ def install_alloc_memory_pool_hook(runner_class: type) -> None:
     runner_class.alloc_memory_pool = alloc_memory_pool
 
 
-def install_sglang_hooks() -> None:
+def install_sglang_hooks(*, version=SGLANG_VERSION) -> None:
     """Called by the external model package, after the strict version check."""
-    require_sglang()
+    require_sglang(version)
     from sglang.srt.model_executor.model_runner import ModelRunner
 
-    install_alloc_memory_pool_hook(ModelRunner)
+    install_alloc_memory_pool_hook(ModelRunner, version=version)
+    if version == SGLANG_VERSION:
+        return
+    original = ModelRunner.post_capture_resize_kv_pool
+    if getattr(original, "_memt_pool_hook", False):
+        return
+
+    @wraps(original)
+    def resize(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        if not self.is_draft_worker and getattr(self.model, "memt_runtime", None):
+            config = RuntimeConfig.from_hf_config(self.model_config.hf_config)
+            _validate_kv_capacity(self, config)
+        return result
+
+    resize._memt_pool_hook = True
+    ModelRunner.post_capture_resize_kv_pool = resize
 
 
 def install_tokenizer_control(manager):
@@ -277,9 +301,9 @@ def install_tokenizer_control(manager):
     manager._result_dispatcher = dispatch
 
 
-def install_scheduler_hooks():
+def install_scheduler_hooks(*, version=SGLANG_VERSION):
     """Pinned control, admission and opt-in query scheduling hooks."""
-    require_sglang()
+    require_sglang(version)
     import json
 
     from sglang.srt.managers.io_struct import AbortReq, GetInternalStateReqOutput
@@ -308,22 +332,34 @@ def install_scheduler_hooks():
         if not (request.rid or "").startswith(PREFIX):
             return native_control(self, request)
         envelope = json.loads(request.rid[len(PREFIX) :])
-        rank = self.ps.dp_rank or 0
+        if version == SGLANG_VERSION:
+            parallel = self.ps
+        else:
+            from sglang.srt.runtime_context import get_parallel
+
+            parallel = get_parallel()
+        rank = parallel.dp_rank or 0
         result = {"rank": rank, "ok": True, "result": None}
         if rank == envelope["rank"]:
             # Eager scheduling serializes CPU control and forward; synchronize
             # just this rank's stream before freeing/copying memory slots.
-            self.forward_stream.synchronize()
+            touches_device = version == SGLANG_VERSION or envelope["action"] not in (
+                "prepare",
+                "status",
+            )
+            if touches_device:
+                self.forward_stream.synchronize()
             try:
                 with torch.cuda.stream(self.forward_stream):
                     result["result"] = worker_control(self, envelope)
-                self.forward_stream.synchronize()
+                if touches_device:
+                    self.forward_stream.synchronize()
             except (ValueError, SessionError, OSError) as error:
                 result.update(
                     ok=False, error=str(error), error_type=type(error).__name__
                 )
-            if self.ps.attn_tp_size > 1:
-                values = [None] * self.ps.attn_tp_size
+            if parallel.attn_tp_size > 1:
+                values = [None] * parallel.attn_tp_size
                 torch.distributed.all_gather_object(
                     values, result, group=self.attn_tp_cpu_group
                 )

@@ -119,11 +119,19 @@ class MemoryRuntime:
                 # may share a single published snapshot, which readers never mutate.
                 states = (
                     self.pool.storage[layer][group.slot_ids[0]]
-                    if not baseline_layout and not commit and len(group.slot_ids) == 1
+                    if not baseline_layout
+                    and len(group.slot_ids) == 1
+                    and (not commit or hasattr(compute, "write_from_empty"))
                     else torch.cat(
                         [self.pool.storage[layer][slot] for slot in group.slot_ids]
                     )
                 )
+                if group.fresh and hasattr(compute, "write_from_empty"):
+                    final = compute.write_from_empty(rows, states, group.lengths)
+                    self.pool.storage[layer].index_copy_(
+                        0, group.slots, final.unsqueeze(1)
+                    )
+                    continue
                 residual, final = compute.packed(
                     rows,
                     states,

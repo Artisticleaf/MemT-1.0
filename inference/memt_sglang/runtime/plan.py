@@ -1,8 +1,15 @@
-"""Read-only batch planning against SGLang 0.5.16's duck-typed fields."""
+"""Read-only batch planning against SGLang forward batch fields."""
 
 from dataclasses import dataclass
 
 from memt_sglang.protocol import MemoryRequest, is_memt_rid
+
+
+def non_padding_token_count(batch):
+    """Return the host-visible count before attention-TP sequence sharding."""
+    if hasattr(batch, "global_num_token_non_padded_cpu"):
+        return batch.global_num_token_non_padded_cpu
+    return getattr(batch, "num_token_non_padded_cpu", None)
 
 
 @dataclass(frozen=True)
@@ -67,7 +74,7 @@ class StepPlan:
                     )
                 samples.append(Sample(request, offset, offset + length, prefix, decode))
             offset += length
-        non_padding = getattr(batch, "num_token_non_padded_cpu", None)
+        non_padding = non_padding_token_count(batch)
         if non_padding is not None and offset > non_padding:
             raise ValueError("Request spans include padding tokens")
         return cls(tuple(samples), offset)

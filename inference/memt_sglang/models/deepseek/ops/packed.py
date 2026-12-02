@@ -81,7 +81,16 @@ def token_memory_packed(
     scale,
     chunk_tokens,
 ):
-    plan = writer_plan(packed_plan, lengths, q.device, chunk_tokens=chunk_tokens)
+    final = packed_write_state(
+        k, v, log_decay, write, write_states, lengths, chunk_tokens
+    )
+    return snapshot_read(
+        q, read_states, lengths, scale, bf16_accumulator_output=True
+    ), final
+
+
+def packed_write_state(k, v, log_decay, write, write_states, lengths, chunk_tokens):
+    plan = writer_plan(packed_plan, lengths, k.device, chunk_tokens=chunk_tokens)
     k, v, log_decay, write = [
         tensor.contiguous() for tensor in (k, v, log_decay, write)
     ]
@@ -104,6 +113,4 @@ def token_memory_packed(
         initial_state=write_states.contiguous(),
         output_final_state=True,
     )
-    return snapshot_read(
-        q, read_states, lengths, scale, bf16_accumulator_output=True
-    ), final
+    return final

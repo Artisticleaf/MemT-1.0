@@ -37,14 +37,22 @@ def kv_status(scheduler, session):
     if native is None:
         raise SessionError("Native KV session expired")
     slot = _cache(scheduler).slots.get(session)
+    # 0.5.20 moves fields that travel with the request into ReqKvInfo.
+    legacy = hasattr(slot, "is_holding_kv")
+    record = slot if legacy or slot is None else slot.kv
+    resident = (
+        slot.is_holding_kv
+        if legacy
+        else (record is not None and record.req_pool_idx is not None)
+    )
     return {
         "mode": "native_streaming_session",
         "inflight": native._inflight,
-        "resident": bool(slot and slot.is_holding_kv),
-        "cached_tokens": slot.kv_committed_len if slot else 0,
+        "resident": resident,
+        "cached_tokens": record.kv_committed_len if record is not None else 0,
         # Observations, not a promise that all SWA historical rows exist.
-        "req_pool_idx": slot.req_pool_idx if slot else None,
-        "mamba_state_present": bool(slot and slot.mamba_pool_idx is not None),
+        "req_pool_idx": record.req_pool_idx if record is not None else None,
+        "mamba_state_present": record is not None and record.mamba_pool_idx is not None,
     }
 
 

@@ -535,3 +535,23 @@ Original package code is licensed under the [PolyForm Noncommercial License 1.0.
 | Vendored flash-linear-attention 0.5.2 subset (`memt_sglang/_vendor/fla`) | [MIT](memt_sglang/_vendor/fla/FLA_LICENSE), copyright 2023–2026 Songlin Yang, Yu Zhang and Zhiyuan Li. |
 
 SGLang, PyTorch, Transformers, FlashInfer and sglang-kernel are installed dependencies governed by their own licenses. Model weights, tokenizer assets and chat templates are distributed separately under the terms provided with those releases. The repository's paper license does not apply to this software package.
+
+### GLM-5.3-Flash with a trained MemT adapter
+
+Use a separate environment for the GLM server. SGLang 1.0.0 provides the GLM backbone and pins PyTorch 2.14.1, Transformers 5.19.0, FlashInfer 0.7.4 and sglang-kernel 0.4.11. The existing `server` extra selects the Nano, Flash and Pro stack.
+
+```sh
+cd inference
+python -m pip install -e '.[glm53]'
+python tools/export_glm53_memory.py "$DCP_ITERATION" "$BF16_BACKBONE" "$ADAPTER"
+TP=2 DP=2 sh start_memt_glm53.sh "$SERVING_BACKBONE" "$ADAPTER" \
+    --max-sessions-per-rank 128 --max-inflight-commits-per-rank 4
+```
+
+The exporter reads the grouped memory weights and persistent MoE router biases from a Megatron distributed checkpoint. Supply the training chunk size and output gate soft cap when they differ from the defaults of 2,048 and 2.0. The serving backbone may be the compatible FP8 release. Tensor parallelism splits the memory heads and FP32 state across the attention ranks. Each data-parallel replica has its own session and write capacity.
+
+```python
+from memt_sglang.models.glm53.client import connect
+
+session = connect("http://localhost:30000", adapter_path, tokenizer_path=tokenizer_path)
+```

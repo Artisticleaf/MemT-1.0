@@ -526,3 +526,15 @@ Checkpoint 的 `config.json` 用以下字段标识模型：
 | 随包提供的 flash-linear-attention 0.5.2 源码子集（`memt_sglang/_vendor/fla`） | [MIT](memt_sglang/_vendor/fla/FLA_LICENSE)，版权归 2023–2026 Songlin Yang、Yu Zhang 和 Zhiyuan Li 所有。 |
 
 SGLang、PyTorch、Transformers、FlashInfer 和 sglang-kernel 为安装依赖，遵循各自的许可证。模型权重、tokenizer 文件和 chat template 单独分发，遵循相应发布物提供的条款。仓库的论文许可证不适用于本软件包。
+
+### GLM-5.3-Flash 挂载训练后的 MemT
+
+为 GLM 创建独立环境，在 `inference` 目录安装 `python -m pip install -e '.[glm53]'`。SGLang 1.0.0 配套使用 PyTorch 2.14.1、Transformers 5.19.0、FlashInfer 0.7.4 和 sglang-kernel 0.4.11。Nano、Flash、Pro 继续使用原有的 `server` 安装项。
+
+```sh
+python tools/export_glm53_memory.py "$DCP_ITERATION" "$BF16_BACKBONE" "$ADAPTER"
+TP=2 DP=2 sh start_memt_glm53.sh "$SERVING_BACKBONE" "$ADAPTER" \
+    --max-sessions-per-rank 128 --max-inflight-commits-per-rank 4
+```
+
+导出工具读取训练快照的记忆权重和 MoE 路由偏置。写入分块和输出门控软上限默认分别为 2,048 和 2.0，可按训练配方调整。服务主干可以使用匹配的 FP8 版本。TP 按头切分 MemT 权重和 FP32 状态，DP 副本独立管理会话和写槽。客户端入口为 `memt_sglang.models.glm53.client.connect`。
